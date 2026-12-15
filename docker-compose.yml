@@ -1,0 +1,28 @@
+# Solo para desarrollo local: Redis con persistencia + worker, contra el Mailpit local (puerto 1025).
+# STG y PROD usan el stack de Swarm de cada máquina, ver README.md.
+services:
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:6390:6379"
+    volumes:
+      - redis-data:/data
+
+  mail-worker:
+    build: .
+    image: mail-worker:local
+    stop_grace_period: 90s
+    environment:
+      - MAIL_BROKER_URL=redis://redis:6379/5
+      - MAIL_QUEUE=emails-core-local
+      - MAIL_ENV=local
+      - EMAIL_HOST=host.docker.internal
+      - EMAIL_PORT=1025
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - redis
+
+volumes:
+  redis-data:
