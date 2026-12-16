@@ -57,7 +57,8 @@ email.attach('a.zip', DocumentContent(zip, zip_of=[1, 2]), 'application/zip')
 ```
 
 Un correo con algún adjunto sin `DocumentContent` (por ejemplo, un Excel generado en el momento)
-**sale directo**, sin pasar por la cola ni reintentarse.
+**sale directo**, sin pasar por la cola ni reintentarse. Lleva las mismas etiquetas `<ambiente>` y
+`<módulo>`; el ambiente se toma del final de `MAIL_QUEUE`.
 
 ## Qué hace el worker
 
@@ -163,8 +164,8 @@ configs:
 
 ```
 MAIL_BROKER_URL=redis://redis:6379/<db-libre>
-MAIL_QUEUE=emails-core-stg        # o emails-core-prod
-MAIL_ENV=stg                      # o prod
+MAIL_QUEUE=emails-core-stg
+MAIL_ENV=stg
 EMAIL_HOST=<host-mailpit>
 EMAIL_PORT=1025
 EMAIL_HOST_USER=<usuario-smtp>
@@ -174,17 +175,47 @@ DOCS_API_TOKEN=<el mismo valor que usa workflow>
 SENTRY_DSN=
 ```
 
-El healthcheck ya viene en la imagen.
+En PROD, `emails-core-prod` y `prod`. No poner comentarios en la misma línea que un valor: pasarían a ser
+parte de él. El healthcheck ya viene en la imagen.
 
-Dos condiciones sobre Redis:
+`MAIL_BROKER_URL` debe apuntar a un número de DB que nadie más use (`redis-cli INFO keyspace` muestra
+las que tienen datos; documentos usa la 0 y la 9).
 
-- **DB propia.** `MAIL_BROKER_URL` debe apuntar a un número de DB que nadie más use
-  (`redis-cli INFO keyspace` muestra las ocupadas; documentos usa la 0 y la 9).
-- **Persistencia**, o la cola se pierde si el contenedor se recrea:
+### Recomendaciones para Redis (opcionales)
+
+La cola funciona con el Redis tal como está. Cada correo en espera ocupa unos 17 KB (medido con
+correos de 11 KB; los adjuntos viajan como referencia y casi no suman):
+
+| Correos en espera | Memoria de Redis |
+|---|---|
+| 1.000 | 17 MB |
+| 10.000 | ~170 MB |
+| 50.000 | ~850 MB |
+
+```bash
+redis-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
+```
+
+| Cambio | Qué pasa sin él |
+|---|---|
+| Volumen y `--appendonly yes` | Si el contenedor se recrea, por ejemplo con `docker stack rm`, se pierden los correos en espera. **Es el más importante** |
+| `--maxmemory 1gb` | Redis no tiene límite: en teoría podría ocupar toda la memoria de la máquina |
+| `--maxmemory-policy noeviction` | Es el valor por defecto. Con `maxmemory`, otra política podría borrar correos en espera |
+| Fijar la versión de la imagen | `redis:alpine` puede cambiar de versión mayor al actualizar |
 
 ```yaml
   redis:
-    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    image: redis:<la versión que corre hoy>-alpine
+    command: redis-server --appendonly yes --maxmemory 1gb --maxmemory-policy noeviction
     volumes:
       - redis-data:/data
+
+volumes:
+  redis-data:
 ```
+
+- Al llegar a `maxmemory`, Redis rechaza los correos nuevos (quedan en el log como `No se pudo
+  encolar un correo`) y conserva los que ya tenía. Este Redis es compartido, así que los demás
+  workers y el caché de documentos tampoco podrían escribir hasta que baje.
+- Con el volumen también se conservan las tareas pendientes de los otros workers entre despliegues.
+- Aplicar estos cambios recrea el contenedor una vez: hacerlo con las colas vacías.

@@ -132,7 +132,14 @@ def test_adjunto_que_no_esta_en_documentos_envia_directo(queued, attachments):
     email = EmailMultiAlternatives('A', 'B', to=['a@x.cl'], attachments=attachments)
     assert email.send() == 1
     assert [(a[0], a[1]) for a in mail.outbox[0].attachments] == [(a[0], a[1]) for a in attachments]
+    assert mail.outbox[0].message()['X-Tags'] == 'test, modulo'
     assert queued() == []
+
+
+@override_settings(MAIL_USE_QUEUE=False)
+def test_con_la_cola_desactivada_no_agrega_etiquetas():
+    EmailMultiAlternatives('A', 'B', to=['a@x.cl'], attachments=[('a.txt', 'x', 'text/plain')]).send()
+    assert mail.outbox[0].message()['X-Tags'] is None
 
 
 @pytest.mark.parametrize('attachment, expected', [

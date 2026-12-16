@@ -53,6 +53,10 @@ def _queue_enabled():
     return getattr(settings, 'MAIL_USE_QUEUE', False)
 
 
+def _source():
+    return getattr(settings, 'MAIL_SOURCE', 'desconocido')
+
+
 def _publish(payload, mail_id):
     _get_app().send_task(
         TASK_NAME,
@@ -149,8 +153,13 @@ class _QueuedEmailMixin:
     def send(self, fail_silently=False):
         """Encola el correo. Retorna 1 si quedó encolado, 0 si no."""
         references = self._references()
-        # Un archivo que no está en documentos no viaja por la cola: ese correo sale directo.
-        if not _queue_enabled() or references is None:
+        if not _queue_enabled():
+            return super().send(fail_silently=fail_silently)
+        if references is None:
+            # Un archivo que no está en documentos no viaja por la cola: ese correo sale directo.
+            # Las etiquetas las pone el worker, así que aquí se agregan las mismas.
+            environment = settings.MAIL_QUEUE.rpartition('-')[2]
+            self.extra_headers = {'X-Tags': f'{environment}, {_source()}', **self.extra_headers}
             return super().send(fail_silently=fail_silently)
         if self.connection is not None:
             raise ValueError('La cola de correos no admite "connection"')
@@ -174,7 +183,7 @@ class _QueuedEmailMixin:
                 'content_subtype': self.content_subtype,
                 'headers': {str(k): str(v) for k, v in self.extra_headers.items()},
                 'attachments': references,
-                'source': getattr(settings, 'MAIL_SOURCE', 'desconocido'),
+                'source': _source(),
             },
             fail_silently,
         )
