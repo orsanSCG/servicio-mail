@@ -25,8 +25,8 @@ class DocumentClient:
         self.remaining = max_bytes
 
     def _download(self, storable_id):
-        if not self.base_url:
-            raise PermanentMailError('Falta INTERNAL_API_DOC para bajar adjuntos')
+        if not self.base_url or not self.token:
+            raise PermanentMailError('Falta INTERNAL_API_DOC o DOCS_API_TOKEN para bajar adjuntos')
         with requests.get(
             f'{self.base_url}/files/files/{storable_id}/download/',
             # El endpoint interno exige un usuario además del token.

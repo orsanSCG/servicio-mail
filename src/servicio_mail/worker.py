@@ -230,8 +230,10 @@ class MailTask(Task):
     def on_retry(self, exc, task_id, args, kwargs, einfo):
         cause = getattr(exc, 'mail_cause', 'desconocida')
         if _should_log(cause):
+            # De documentos interesa el código: un 401 es el token, un 500 es el servicio.
+            status = getattr(getattr(exc, 'response', None), 'status_code', '')
             logger.warning(
-                'Correo en espera por %s, se reintentará: %s', cause, type(exc).__name__,
+                'Correo en espera por %s, se reintentará: %s', cause, f'{type(exc).__name__} {status}'.strip(),
                 extra={
                     'cause': cause,
                     'mail_id': task_id,

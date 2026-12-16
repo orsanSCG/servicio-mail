@@ -209,13 +209,14 @@ class FakeResponse:
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise requests.HTTPError(str(self.status_code))
+            raise requests.HTTPError(str(self.status_code), response=self)
 
 
 @pytest.fixture
 def documents(monkeypatch):
     responses = {}
     monkeypatch.setattr(worker, 'INTERNAL_API_DOC', 'http://docs/api/internal/v1')
+    monkeypatch.setattr(worker, 'DOCS_API_TOKEN', 'token')
 
     def get(url, **kwargs):
         response = responses[url.removeprefix('http://docs/api/internal/v1/files/files/')]
@@ -244,8 +245,15 @@ def test_documentos_caido_se_reintenta(run, documents, parked, caplog):
     run(connection, attachments=[{'storable_id': 1, 'filename': 'f', 'mimetype': 'text/plain'}])
     assert len(connection.sent) == 1
     assert connection.sent[0].message()['X-Tags'] == 'test, analista'
-    assert 'en espera por documentos' in caplog.text
+    assert 'en espera por documentos, se reintentará: HTTPError 503' in caplog.text
     assert parked == []
+
+
+def test_sin_token_de_documentos_se_aparta_y_lo_dice(run, documents, parked, monkeypatch, caplog):
+    monkeypatch.setattr(worker, 'DOCS_API_TOKEN', '')
+    run(FakeConnection(), attachments=[{'storable_id': 1, 'filename': 'f', 'mimetype': 'text/plain'}])
+    assert len(parked) == 1
+    assert 'DOCS_API_TOKEN' in caplog.text
 
 
 @pytest.mark.parametrize('response', [FakeResponse(status_code=404), FakeResponse(b'x' * 11)])

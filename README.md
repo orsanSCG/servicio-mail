@@ -130,6 +130,9 @@ MAIL_BROKER_URL=redis://localhost:6390/5
 MAIL_QUEUE=emails-core-local
 ```
 
+Para probar adjuntos, el worker necesita además `INTERNAL_API_DOC` y `DOCS_API_TOKEN`, con los mismos
+valores que usa workflow.
+
 Tests: `pip install -e '.[test]' && pytest`.
 
 ## STG y PROD (Swarm)
