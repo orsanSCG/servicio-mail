@@ -19,8 +19,11 @@ class FakeRedis:
     def exists(self, key):
         return key in self.data
 
-    def set(self, key, value, ex=None):
+    def set(self, key, value, ex=None, nx=False):
+        if nx and key in self.data:
+            return None
         self.data[key] = value
+        return True
 
     def sadd(self, key, value):
         self.data.setdefault(key, set()).add(value.encode())
@@ -138,6 +141,28 @@ def test_error_permanente_no_se_reintenta_y_se_aparta(run, parked, caplog, error
     assert (record.mail_id, record.source, record.recipients) == (MAIL_ID, 'analista', 1)
 
 
+@pytest.mark.parametrize('connection, cause', [
+    (FakeConnection([ConnectionResetError(), ConnectionResetError()]), 'mailpit'),
+    (FakeConnection([smtplib.SMTPDataError(451, b'relay')] * 2), 'ses'),
+])
+def test_avisa_la_causa_una_vez_por_minuto(run, caplog, connection, cause):
+    run(connection)
+    [record] = [r for r in caplog.records if r.name == 'servicio_mail.worker' and r.levelno == logging.WARNING]
+    assert record.cause == cause
+    assert f'en espera por {cause}' in record.getMessage()
+
+
+@pytest.mark.parametrize('connection, cause', [
+    (FakeConnection(open_error=smtplib.SMTPAuthenticationError(535, b'no')), 'mailpit'),
+    (FakeConnection([smtplib.SMTPDataError(554, b'a@x.cl rechazado')]), 'ses'),
+])
+def test_el_fallo_definitivo_dice_la_causa_sin_destinatarios(run, parked, caplog, connection, cause):
+    run(connection)
+    [record] = [r for r in caplog.records if r.name == 'servicio_mail.worker' and r.levelno == logging.ERROR]
+    assert record.cause == cause
+    assert 'a@x.cl' not in record.getMessage()
+
+
 def test_password_incorrecta_no_se_reintenta(run, parked):
     connection = FakeConnection(open_error=smtplib.SMTPAuthenticationError(535, b'no'))
     run(connection)
@@ -213,11 +238,13 @@ def test_adjunto_por_referencia_y_zip(run, documents):
     assert {n: files.read(n) for n in files.namelist()} == {'doc.pdf': b'uno', '2-doc.pdf': b'dos'}
 
 
-def test_documentos_caido_se_reintenta(run, documents, parked):
+def test_documentos_caido_se_reintenta(run, documents, parked, caplog):
     documents['1/download/'] = [FakeResponse(status_code=503), FakeResponse(b'uno')]
     connection = FakeConnection()
     run(connection, attachments=[{'storable_id': 1, 'filename': 'f', 'mimetype': 'text/plain'}])
     assert len(connection.sent) == 1
+    assert connection.sent[0].message()['X-Tags'] == 'test, analista'
+    assert 'en espera por documentos' in caplog.text
     assert parked == []
 
 

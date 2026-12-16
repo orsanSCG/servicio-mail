@@ -5,7 +5,7 @@ from django.core import mail
 from django.db import transaction
 from django.test import override_settings
 
-from servicio_mail import EmailMessage, EmailMultiAlternatives, producer, send_mail
+from servicio_mail import DocumentContent, EmailMessage, EmailMultiAlternatives, producer, send_mail
 from servicio_mail.constants import TASK_NAME
 
 
@@ -120,12 +120,49 @@ def test_cola_desactivada_envia_directo(queued):
     assert queued() == []
 
 
-def test_con_adjuntos_envia_directo_por_ahora(queued):
-    email = EmailMultiAlternatives('A', 'B', to=['a@x.cl'])
-    email.attach('a.txt', 'contenido', 'text/plain')
+PDF = ('a.pdf', DocumentContent(b'%PDF', storable_id=7), 'application/pdf')
+
+
+@pytest.mark.parametrize('attachments', [
+    [('a.txt', 'contenido', 'text/plain')],
+    [('a.pdf', DocumentContent(b'%PDF', storable_id=None), 'application/pdf')],
+    [PDF, ('a.xlsx', b'generado', 'application/octet-stream')],
+])
+def test_adjunto_que_no_esta_en_documentos_envia_directo(queued, attachments):
+    email = EmailMultiAlternatives('A', 'B', to=['a@x.cl'], attachments=attachments)
     assert email.send() == 1
-    assert len(mail.outbox) == 1
+    assert [(a[0], a[1]) for a in mail.outbox[0].attachments] == [(a[0], a[1]) for a in attachments]
     assert queued() == []
+
+
+@pytest.mark.parametrize('attachment, expected', [
+    (PDF, {'storable_id': 7, 'filename': 'a.pdf', 'mimetype': 'application/pdf'}),
+    (('a.xml', DocumentContent(b'<a/>', storable_id=7), 'text/xml'),
+     {'storable_id': 7, 'filename': 'a.xml', 'mimetype': 'text/xml'}),
+    (('a.zip', DocumentContent(b'PK', zip_of=[7, 8]), 'application/zip'),
+     {'zip_of': [7, 8], 'filename': 'a.zip', 'mimetype': 'application/zip'}),
+])
+def test_adjunto_de_documentos_viaja_como_referencia(queued, attachment, expected):
+    original = EmailMultiAlternatives('A', 'B', to=['a@x.cl'])
+    original.attach(*attachment)
+    # Los módulos copian los adjuntos a un correo por destinatario.
+    EmailMultiAlternatives('A', 'B', to=['b@x.cl'], attachments=original.attachments).send()
+    [(_, payload)] = queued()
+    assert payload['attachments'] == [expected]
+    assert mail.outbox == []
+
+
+@override_settings(MAIL_USE_QUEUE=False)
+def test_adjunto_de_documentos_con_la_cola_desactivada(queued):
+    files = [('a.pdf', b'%PDF', 'application/pdf'), ('a.xml', '<á/>'.encode(), 'text/xml')]
+    EmailMultiAlternatives('A', 'B', to=['a@x.cl'], attachments=[
+        (name, DocumentContent(content, storable_id=7), mimetype) for name, content, mimetype in files
+    ]).send()
+    mail.EmailMultiAlternatives('A', 'B', to=['a@x.cl'], attachments=files).send()
+    ours, django = [[(p.get_filename(), p.get_content_type(), p.get_payload(decode=True))
+                     for p in email.message().get_payload()[1:]] for email in mail.outbox]
+    assert ours == django
+    assert len(ours) == 2
 
 
 @pytest.mark.parametrize('kwargs', [

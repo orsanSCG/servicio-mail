@@ -30,6 +30,7 @@ MAX_RETRIES = config('MAIL_MAX_RETRIES', 600, cast=int)
 MAX_BACKOFF = 300
 CONNECT_TIMEOUT = 5
 MARK_TTL = 7 * 24 * 60 * 60
+LOG_INTERVAL = 60
 MAX_ATTACHMENTS_MB = config('MAIL_MAX_ATTACHMENTS_MB', 40, cast=int)
 INTERNAL_API_DOC = config('INTERNAL_API_DOC', '')
 DOCS_API_TOKEN = config('DOCS_API_TOKEN', '')
@@ -133,6 +134,14 @@ def _mark_delayed(mail_id, tag):
         pass
 
 
+def _should_log(cause):
+    """Un aviso por minuto y causa: suficiente para la alerta, sin inundar los logs en una caída."""
+    try:
+        return bool(_redis.set(f'mail:log:{cause}', 1, nx=True, ex=LOG_INTERVAL))
+    except redis.RedisError:
+        return True
+
+
 def _delay_tags(mail_id):
     try:
         return sorted(tag.decode() for tag in _redis.smembers(_delay_key(mail_id)))
@@ -179,9 +188,11 @@ def _is_permanent(exc):
 
 def _deliver(mail_id, payload):
     connection = get_connection()
-    message = _build_message(mail_id, payload, connection)
-    delay_tag = 'mailpit-delayed'
+    # Quién tiene la culpa si algo falla. Las alertas de Grafana usan estos nombres.
+    cause = 'documentos'
     try:
+        message = _build_message(mail_id, payload, connection)
+        cause = 'mailpit'
         # Con UTILS apagada, conectar demoraría todo EMAIL_TIMEOUT y ocuparía el worker.
         socket.create_connection(
             (settings.EMAIL_HOST, settings.EMAIL_PORT), timeout=CONNECT_TIMEOUT
@@ -191,13 +202,15 @@ def _deliver(mail_id, payload):
             message.send()
         except (smtplib.SMTPResponseException, TimeoutError):
             # Mailpit está arriba: lo que falló o demoró es su entrega a SES.
-            delay_tag = 'ses-delayed'
+            cause = 'ses'
             raise
         _mark_sent(mail_id)
     except OSError as exc:
         if _is_permanent(exc):
-            raise PermanentMailError(f'{type(exc).__name__}: {exc}') from exc
-        _mark_delayed(mail_id, delay_tag)
+            raise PermanentMailError(f'{type(exc).__name__}: {exc}', cause) from exc
+        exc.mail_cause = cause
+        if cause != 'documentos':
+            _mark_delayed(mail_id, f'{cause}-delayed')
         raise
     finally:
         try:
@@ -215,11 +228,12 @@ class MailTask(Task):
         return super().apply_async(*args, **options)
 
     def on_retry(self, exc, task_id, args, kwargs, einfo):
-        # Uno de cada 10, para no inundar los logs durante una caída larga.
-        if self.request.retries % 10 == 0:
+        cause = getattr(exc, 'mail_cause', 'desconocida')
+        if _should_log(cause):
             logger.warning(
-                'Correo en espera, se reintentará: %s', type(exc).__name__,
+                'Correo en espera por %s, se reintentará: %s', cause, type(exc).__name__,
                 extra={
+                    'cause': cause,
                     'mail_id': task_id,
                     'source': kwargs.get('source'),
                     'retries': self.request.retries,
@@ -228,9 +242,13 @@ class MailTask(Task):
 
     def on_failure(self, exc, task_id, args, kwargs, einfo):
         """Se agotaron los reintentos o el error es permanente: se aparta, no se pierde."""
+        # El mensaje del error SMTP puede traer los destinatarios: de ese solo se registra el tipo.
+        is_own = isinstance(exc, PermanentMailError) and not exc.__cause__
+        detail = exc if is_own else type(exc.__cause__ or exc).__name__
         logger.error(
-            'Correo no entregado, queda en %s: %s', failed_queue(QUEUE), type(exc).__name__,
+            'Correo no entregado, queda en %s: %s', failed_queue(QUEUE), detail,
             extra={
+                'cause': getattr(exc, 'mail_cause', 'desconocida'),
                 'mail_id': task_id,
                 'source': kwargs.get('source'),
                 'recipients': len(kwargs.get('recipient_list') or []),

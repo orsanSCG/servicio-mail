@@ -96,7 +96,47 @@ def _enqueue(payload, fail_silently):
     return 1
 
 
+class DocumentContent(bytes):
+    """Contenido de un adjunto que ya está guardado en el servicio de documentos.
+
+    Con la cola activa viaja solo la referencia y el worker baja el archivo. Con la cola
+    desactivada, o si no hay id, se comporta como los bytes que es y el correo sale directo::
+
+        email.attach('a.pdf', DocumentContent(contenido, storable_id=7), 'application/pdf')
+        email.attach('a.zip', DocumentContent(zip, zip_of=[7, 8]), 'application/zip')
+    """
+
+    def __new__(cls, content, storable_id=None, zip_of=None):
+        self = super().__new__(cls, content)
+        self.reference = {'zip_of': list(zip_of)} if zip_of else {'storable_id': storable_id} if storable_id else None
+        return self
+
+
+class _DocumentText(str):
+    """Django convierte a str los adjuntos text/*; esto conserva la referencia."""
+
+
 class _QueuedEmailMixin:
+
+    def attach(self, filename=None, content=None, mimetype=None):
+        super().attach(filename, content, mimetype)
+        reference = getattr(content, 'reference', None)
+        if reference:
+            name, stored, mimetype = self.attachments[-1]
+            if isinstance(stored, str):
+                stored = _DocumentText(stored)
+                stored.reference = reference
+                self.attachments[-1] = type(self.attachments[-1])(name, stored, mimetype)
+
+    def _references(self):
+        """Los adjuntos como referencias a documentos, o None si alguno no se puede referenciar."""
+        references = []
+        for attachment in self.attachments:
+            reference = getattr(attachment[1], 'reference', None) if isinstance(attachment, tuple) else None
+            if not reference:
+                return None
+            references.append({**reference, 'filename': attachment[0], 'mimetype': attachment[2]})
+        return references
 
     def _html_message(self):
         html = None
@@ -108,8 +148,9 @@ class _QueuedEmailMixin:
 
     def send(self, fail_silently=False):
         """Encola el correo. Retorna 1 si quedó encolado, 0 si no."""
-        # Los adjuntos todavía no viajan por la cola: esos correos siguen saliendo directo.
-        if not _queue_enabled() or self.attachments:
+        references = self._references()
+        # Un archivo que no está en documentos no viaja por la cola: ese correo sale directo.
+        if not _queue_enabled() or references is None:
             return super().send(fail_silently=fail_silently)
         if self.connection is not None:
             raise ValueError('La cola de correos no admite "connection"')
@@ -132,7 +173,7 @@ class _QueuedEmailMixin:
                 'html_message': self._html_message(),
                 'content_subtype': self.content_subtype,
                 'headers': {str(k): str(v) for k, v in self.extra_headers.items()},
-                'attachments': [],
+                'attachments': references,
                 'source': getattr(settings, 'MAIL_SOURCE', 'desconocido'),
             },
             fail_silently,

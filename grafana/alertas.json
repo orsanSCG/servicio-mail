@@ -1,0 +1,271 @@
+{
+  "title": "correos",
+  "folderUid": "correos",
+  "interval": 60,
+  "rules": [
+    {
+      "uid": "correos-mailpit",
+      "title": "Mailpit no responde",
+      "condition": "B",
+      "for": "0s",
+      "orgID": 1,
+      "folderUID": "correos",
+      "ruleGroup": "correos",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "servicio": "correos",
+        "severity": "critical"
+      },
+      "annotations": {
+        "summary": "Mailpit (UTILS) no responde en {{ $labels.environment }}",
+        "description": "El worker de correos no logra entregar a Mailpit hace más de un minuto. Los correos en cola no se pierden: se reintentan por ~24 horas y salen solos cuando vuelva. Los que llevan un Excel generado salen directo y sí se pierden. Revisar que UTILS y el contenedor de Mailpit estén arriba y que el puerto SMTP sea alcanzable."
+      },
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__LOKI_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "sum by (environment) (count_over_time({__SELECTOR__} |= `Correo en espera por mailpit` | json | __error__=\"\" [10m]))",
+            "queryType": "instant",
+            "datasource": {
+              "type": "loki",
+              "uid": "__LOKI_UID__"
+            }
+          }
+        },
+        {
+          "refId": "B",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "B",
+            "type": "threshold",
+            "expression": "A",
+            "datasource": {
+              "type": "__expr__",
+              "uid": "__expr__"
+            },
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    1
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "uid": "correos-ses",
+      "title": "SES no acepta los correos",
+      "condition": "B",
+      "for": "0s",
+      "orgID": 1,
+      "folderUID": "correos",
+      "ruleGroup": "correos",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "servicio": "correos",
+        "severity": "critical"
+      },
+      "annotations": {
+        "summary": "SES está fallando: Mailpit no pudo entregarle correos",
+        "description": "Mailpit está arriba pero no pudo entregar un correo a SES. Revisar en el log de Mailpit la línea \"[relay] error\", las credenciales y límites de SES y la salida a internet de UTILS. Si Mailpit no tiene MP_SMTP_RELAY_FWD_SMTP_ERRORS=true, ese correo no se reintenta: hay que reenviarlo desde la web de Mailpit (Release)."
+      },
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__LOKI_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "sum by (environment) (count_over_time({__SELECTOR__} |= `Correo en espera por ses` | json | __error__=\"\" [10m])) or sum by (environment) (count_over_time({__SELECTOR__} |= `level=error` |= `[relay] error` [10m]))",
+            "queryType": "instant",
+            "datasource": {
+              "type": "loki",
+              "uid": "__LOKI_UID__"
+            }
+          }
+        },
+        {
+          "refId": "B",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "B",
+            "type": "threshold",
+            "expression": "A",
+            "datasource": {
+              "type": "__expr__",
+              "uid": "__expr__"
+            },
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    0
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "uid": "correos-no-entregados",
+      "title": "Correos no entregados",
+      "condition": "B",
+      "for": "0s",
+      "orgID": 1,
+      "folderUID": "correos",
+      "ruleGroup": "correos",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "servicio": "correos",
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "Hay correos sin entregar en {{ $labels.environment }}",
+        "description": "Uno o más correos pasaron a la cola -failed (contraseña de Mailpit incorrecta, destinatario rechazado, adjunto inexistente o reintentos agotados). En el contenedor mail-worker: python -m servicio_mail.failed list, corregir la causa y python -m servicio_mail.failed requeue."
+      },
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__LOKI_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "sum by (environment) (count_over_time({__SELECTOR__} |= `Correo no entregado, queda en` | json | __error__=\"\" [10m]))",
+            "queryType": "instant",
+            "datasource": {
+              "type": "loki",
+              "uid": "__LOKI_UID__"
+            }
+          }
+        },
+        {
+          "refId": "B",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "B",
+            "type": "threshold",
+            "expression": "A",
+            "datasource": {
+              "type": "__expr__",
+              "uid": "__expr__"
+            },
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    0
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "uid": "correos-sin-encolar",
+      "title": "No se pudo encolar un correo",
+      "condition": "B",
+      "for": "0s",
+      "orgID": 1,
+      "folderUID": "correos",
+      "ruleGroup": "correos",
+      "noDataState": "OK",
+      "execErrState": "Error",
+      "labels": {
+        "servicio": "correos",
+        "severity": "critical"
+      },
+      "annotations": {
+        "summary": "{{ $labels.service }} no pudo encolar correos",
+        "description": "El módulo no llegó a Redis, así que esos correos se perdieron. Revisar Redis y la variable MAIL_BROKER_URL."
+      },
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "instant",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__LOKI_UID__",
+          "model": {
+            "refId": "A",
+            "expr": "sum by (service) (count_over_time({__SELECTOR__} |= `No se pudo encolar un correo` [10m]))",
+            "queryType": "instant",
+            "datasource": {
+              "type": "loki",
+              "uid": "__LOKI_UID__"
+            }
+          }
+        },
+        {
+          "refId": "B",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "B",
+            "type": "threshold",
+            "expression": "A",
+            "datasource": {
+              "type": "__expr__",
+              "uid": "__expr__"
+            },
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    0
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

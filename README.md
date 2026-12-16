@@ -43,7 +43,21 @@ Qué cambia para quien llama:
 - `fail_silently` se refiere a encolar. Dentro de una transacción se encola al confirmarla, y si en
   ese momento falla se registra un ERROR en vez de lanzar la excepción.
 - `auth_user`, `auth_password` y `connection` no se admiten.
-- Los correos **con adjuntos todavía salen directo**, sin pasar por la cola.
+
+### Adjuntos
+
+Por la cola viaja solo la referencia al archivo, que tiene que estar guardado en el servicio de
+documentos. El worker lo baja antes de enviar:
+
+```python
+from servicio_mail import DocumentContent
+
+email.attach('a.pdf', DocumentContent(contenido, storable_id=documento_id), 'application/pdf')
+email.attach('a.zip', DocumentContent(zip, zip_of=[1, 2]), 'application/zip')
+```
+
+Un correo con algún adjunto sin `DocumentContent` (por ejemplo, un Excel generado en el momento)
+**sale directo**, sin pasar por la cola ni reintentarse.
 
 ## Qué hace el worker
 
@@ -51,7 +65,8 @@ Qué cambia para quien llama:
 |---|---|
 | Mailpit o la red no responden | Reintenta por ~24 horas. Al llegar, el correo trae la etiqueta `mailpit-delayed` |
 | SES falla (ver abajo) | Igual, con la etiqueta `ses-delayed` |
-| Contraseña incorrecta, destinatario rechazado u otro error 5xx | No reintenta: pasa a `emails-core-<ambiente>-failed` |
+| Documentos no responde | Igual, sin etiqueta |
+| Contraseña incorrecta, destinatario rechazado, adjunto inexistente u otro error 5xx | No reintenta: pasa a `emails-core-<ambiente>-failed` |
 | Se agotan los reintentos | Pasa a `emails-core-<ambiente>-failed` |
 
 Cada correo lleva además las etiquetas `<ambiente>` y `<módulo>`, para filtrar en Mailpit.
@@ -79,6 +94,25 @@ Después de corregir la causa de un fallo, dentro del contenedor del worker:
 python -m servicio_mail.failed list
 python -m servicio_mail.failed requeue
 ```
+
+## Alertas de Grafana
+
+[grafana/alertas.json](grafana/alertas.json) trae cuatro reglas sobre los logs que llegan a Loki:
+
+| Alerta | De dónde sale |
+|---|---|
+| Mailpit no responde | log del worker |
+| SES no acepta los correos | log de Mailpit (`[relay] error`) o del worker |
+| Correos no entregados | log del worker |
+| No se pudo encolar un correo | log de los módulos |
+
+Se importan (o actualizan) con un token de una cuenta de servicio con rol Editor:
+
+```bash
+GRAFANA_URL=https://<grafana> GRAFANA_TOKEN=<token> ./grafana/importar.sh
+```
+
+Si los logs no tienen la label `service`, indicar otro filtro con `LOKI_SELECTOR='container=~".+"'`.
 
 ## Desarrollo local
 
@@ -122,7 +156,22 @@ configs:
     file: .env.mail
 ```
 
-`.env.mail` se arma a partir de [.env.example](.env.example). El healthcheck ya viene en la imagen.
+`.env.mail`:
+
+```
+MAIL_BROKER_URL=redis://redis:6379/<db-libre>
+MAIL_QUEUE=emails-core-stg        # o emails-core-prod
+MAIL_ENV=stg                      # o prod
+EMAIL_HOST=<host-mailpit>
+EMAIL_PORT=1025
+EMAIL_HOST_USER=<usuario-smtp>
+EMAIL_HOST_PASSWORD=<password-smtp>
+INTERNAL_API_DOC=<el mismo valor que usa workflow>
+DOCS_API_TOKEN=<el mismo valor que usa workflow>
+SENTRY_DSN=
+```
+
+El healthcheck ya viene en la imagen.
 
 Dos condiciones sobre Redis:
 
